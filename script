@@ -1,0 +1,1089 @@
+// --- CONFIGURACIÓN DE ACCESO ---
+const BOT_TOKEN = "8728143179:AAFzEoT6aVS5__S1UIDpJcDGQDOzzt1KErM";
+const CHAT_ID = "128112999";
+const NUMERO_WA = "5491140982066";
+const APIKEY_WA = "6508160";
+
+// --- PARÁMETROS DE FILTRADO ---
+const EMISOR_OSINT = "div.mediososint@gmail.com";
+
+// --- LISTA COMPLETA DE EMISORES DIRECTOS (ACTUALIZADA) ---
+const EMISORES_DIRECTOS = [
+  "direccionreunioninformacion@gmail.com",
+  "diropesic@gmail.com",
+  "segdelint@gmail.com",
+  "delegacion.moron.icia.criminal@gmail.com",
+  "morondelegacion@gmail.com",
+  "icia.criminal.moron@gmail.com"
+];
+
+const LOCALIDADES = ["Morón", "Merlo", "Ituzaingó", "Hurlingham"];
+
+// --- CONFIGURACIÓN ADICIONAL ---
+const PROCESAR_CORREOS_SIN_ADJUNTO = true;
+const MARCAR_COMO_LEIDO = true;
+
+// --- CONFIGURACIÓN DE HOJA DE CÁLCULO ---
+const NOMBRE_HOJA_REGISTRO = "registros Medios1- comunicaciones";
+const ID_SPREADSHEET = "1zI7f6W6Ad-PHk8jcKb9vO0UXQW5hOaWeh2640kp-k7w";
+
+// --- FUNCIÓN AUXILIAR: OBTENER FECHA COMO STRING ---
+function obtenerFechaString(fecha) {
+  if (!fecha) return "";
+  if (typeof fecha === 'string') return fecha;
+  if (fecha instanceof Date) {
+    return Utilities.formatDate(fecha, "GMT-3", "dd/MM/yyyy HH:mm:ss");
+  }
+  return "";
+}
+
+// --- FUNCIÓN AUXILIAR: OBTENER SOLO LA FECHA (sin hora) ---
+function obtenerSoloFecha(fecha) {
+  const fechaStr = obtenerFechaString(fecha);
+  if (fechaStr) {
+    return fechaStr.split(' ')[0];
+  }
+  return "";
+}
+
+// --- FUNCIÓN AUXILIAR: CONVERTIR FECHA STRING A OBJETO DATE ---
+function stringToDate(fechaStr) {
+  if (!fechaStr) return null;
+  try {
+    // Formato esperado: "dd/MM/yyyy HH:mm:ss"
+    const partes = fechaStr.split(' ');
+    if (partes.length < 1) return null;
+    
+    const fechaPartes = partes[0].split('/');
+    if (fechaPartes.length === 3) {
+      const dia = parseInt(fechaPartes[0]);
+      const mes = parseInt(fechaPartes[1]) - 1;
+      const anio = parseInt(fechaPartes[2]);
+      return new Date(anio, mes, dia);
+    }
+  } catch(e) {
+    console.log("Error parsing date: " + e.toString());
+  }
+  return null;
+}
+
+// --- FUNCIÓN CORREGIDA: ENVIAR ESTADÍSTICAS VISUALES ---
+function enviarEstadisticasVisuales() {
+  console.log("📊 Generando estadísticas visuales...");
+  
+  try {
+    const spreadsheet = SpreadsheetApp.openById(ID_SPREADSHEET);
+    const hoja = spreadsheet.getSheetByName(NOMBRE_HOJA_REGISTRO);
+    
+    if (!hoja || hoja.getLastRow() <= 1) {
+      const mensajeError = "📊 *NO HAY REGISTROS*\n\nAún no se han procesado comunicaciones. La base de datos está vacía.";
+      enviarTelegram(mensajeError);
+      enviarWhatsApp(mensajeError);
+      return;
+    }
+    
+    const datos = hoja.getRange(2, 1, hoja.getLastRow() - 1, 10).getValues();
+    
+    // Calcular estadísticas
+    let total = datos.length;
+    let alertasOSINT = 0;
+    let alertasOSINTAlta = 0;
+    let alertasOSINTGenerica = 0;
+    let alertasDirectas = 0;
+    let alertasSeguridad = 0;
+    let alertasDelegacion = 0;
+    let alertasDireccion = 0;
+    let telegramExitosos = 0;
+    let whatsappExitosos = 0;
+    let porLocalidad = {
+      "Morón": 0,
+      "Merlo": 0,
+      "Ituzaingó": 0,
+      "Hurlingham": 0
+    };
+    
+    // Estadísticas por día de la semana
+    let porDiaSemana = {
+      "Lunes": 0,
+      "Martes": 0,
+      "Miércoles": 0,
+      "Jueves": 0,
+      "Viernes": 0,
+      "Sábado": 0,
+      "Domingo": 0
+    };
+    
+    for (const fila of datos) {
+      const tipo = fila[5] || "";
+      const localidades = fila[4] || "";
+      const telegram = fila[6] || "";
+      const whatsapp = fila[7] || "";
+      const fechaValor = fila[1]; // Puede ser string o Date
+      
+      // Contar envíos exitosos
+      if (telegram === "✓ Enviado") telegramExitosos++;
+      if (whatsapp === "✓ Enviado") whatsappExitosos++;
+      
+      // Clasificar por tipo
+      if (tipo.includes("OSINT")) {
+        alertasOSINT++;
+        if (tipo.includes("ZR") || tipo.includes("ALTA PRIORIDAD")) {
+          alertasOSINTAlta++;
+        } else if (tipo.includes("Genérica")) {
+          alertasOSINTGenerica++;
+        }
+      } else if (tipo.includes("ALTA PRIORIDAD - SEG")) {
+        alertasDirectas++;
+        alertasSeguridad++;
+      } else if (tipo.includes("DELEGACIÓN")) {
+        alertasDirectas++;
+        alertasDelegacion++;
+      } else if (tipo.includes("DIRECCIÓN")) {
+        alertasDirectas++;
+        alertasDireccion++;
+      }
+      
+      // Contar por localidad
+      if (localidades && localidades !== "N/A" && localidades !== "Sin localidades prioritarias" && localidades !== "Todas (alerta directa)") {
+        const locs = localidades.split(", ");
+        for (const loc of locs) {
+          if (porLocalidad[loc] !== undefined) {
+            porLocalidad[loc]++;
+          }
+        }
+      }
+      
+      // Contar por día de semana - CORREGIDO: manejar tanto string como Date
+      let fechaStr = "";
+      if (typeof fechaValor === 'string') {
+        fechaStr = fechaValor;
+      } else if (fechaValor instanceof Date) {
+        fechaStr = Utilities.formatDate(fechaValor, "GMT-3", "dd/MM/yyyy HH:mm:ss");
+      }
+      
+      if (fechaStr) {
+        const partes = fechaStr.split(' ');
+        if (partes[0]) {
+          const fechaPartes = partes[0].split('/');
+          if (fechaPartes.length === 3) {
+            const dia = parseInt(fechaPartes[0]);
+            const mes = parseInt(fechaPartes[1]) - 1;
+            const anio = parseInt(fechaPartes[2]);
+            const fechaObj = new Date(anio, mes, dia);
+            const dias = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+            const diaNombre = dias[fechaObj.getDay()];
+            if (porDiaSemana[diaNombre] !== undefined) {
+              porDiaSemana[diaNombre]++;
+            }
+          }
+        }
+      }
+    }
+    
+    // Construir mensaje visual
+    let mensaje = "📊 *INFORME ESTADÍSTICO DE ALERTAS*\n\n";
+    mensaje += `📈 *RESUMEN GENERAL*\n`;
+    mensaje += `━━━━━━━━━━━━━━━━━━━━━━\n`;
+    mensaje += `📬 Total de alertas: *${total}*\n`;
+    mensaje += `🤖 Telegram exitoso: *${telegramExitosos}* (${Math.round(telegramExitosos/total*100)}%)\n`;
+    mensaje += `📱 WhatsApp exitoso: *${whatsappExitosos}* (${Math.round(whatsappExitosos/total*100)}%)\n\n`;
+    
+    mensaje += `📋 *DETALLE POR TIPO*\n`;
+    mensaje += `━━━━━━━━━━━━━━━━━━━━━━\n`;
+    mensaje += `🔴 OSINT Alta Prioridad (ZR): *${alertasOSINTAlta}*\n`;
+    mensaje += `🟡 OSINT Alerta Genérica: *${alertasOSINTGenerica}*\n`;
+    mensaje += `⚠️ Alertas de Seguridad: *${alertasSeguridad}*\n`;
+    mensaje += `🏛️ Delegación Morón: *${alertasDelegacion}*\n`;
+    mensaje += `📂 Direcciones Directas: *${alertasDireccion}*\n\n`;
+    
+    // Gráfico de barras para tipos
+    mensaje += `📊 *DISTRIBUCIÓN POR TIPO*\n`;
+    mensaje += `━━━━━━━━━━━━━━━━━━━━━━\n`;
+    mensaje += generarBarra("ZR Prioridad", alertasOSINTAlta, total, "🔴");
+    mensaje += generarBarra("OSINT Genérica", alertasOSINTGenerica, total, "🟡");
+    mensaje += generarBarra("Seguridad", alertasSeguridad, total, "⚠️");
+    mensaje += generarBarra("Delegación", alertasDelegacion, total, "🏛️");
+    mensaje += generarBarra("Direcciones", alertasDireccion, total, "📂");
+    
+    // Estadísticas por localidad
+    mensaje += `\n📍 *LOCALIDADES MÁS FRECUENTES*\n`;
+    mensaje += `━━━━━━━━━━━━━━━━━━━━━━\n`;
+    const localidadesOrdenadas = Object.entries(porLocalidad).sort((a,b) => b[1] - a[1]);
+    let hayLocalidades = false;
+    for (const [loc, cant] of localidadesOrdenadas) {
+      if (cant > 0) {
+        hayLocalidades = true;
+        const porcentaje = Math.round(cant / total * 100);
+        const barra = "█".repeat(Math.floor(porcentaje / 5)) + "░".repeat(20 - Math.floor(porcentaje / 5));
+        mensaje += `${loc}: ${barra} ${cant} (${porcentaje}%)\n`;
+      }
+    }
+    if (!hayLocalidades) {
+      mensaje += `ℹ️ No se han detectado localidades prioritarias aún\n`;
+    }
+    
+    // Estadísticas por día
+    mensaje += `\n📅 *ACTIVIDAD POR DÍA*\n`;
+    mensaje += `━━━━━━━━━━━━━━━━━━━━━━\n`;
+    const diasOrdenados = Object.entries(porDiaSemana).sort((a,b) => b[1] - a[1]);
+    for (const [dia, cant] of diasOrdenados) {
+      if (cant > 0) {
+        const porcentaje = Math.round(cant / total * 100);
+        const estrellas = Math.floor(porcentaje / 10);
+        mensaje += `${dia}: ${"⭐".repeat(estrellas)} ${cant} alertas\n`;
+      }
+    }
+    
+    // Tendencia (últimos 7 días)
+    mensaje += `\n📈 *TENDENCIA ÚLTIMOS 7 DÍAS*\n`;
+    mensaje += `━━━━━━━━━━━━━━━━━━━━━━\n`;
+    const tendencia = calcularTendenciaCorregida(datos);
+    mensaje += tendencia;
+    
+    mensaje += `\n\n📅 *Reporte generado:* ${Utilities.formatDate(new Date(), "GMT-3", "dd/MM/yyyy HH:mm")}`;
+    
+    // Enviar mensajes
+    const telegramOk = enviarTelegram(mensaje);
+    const whatsappOk = enviarWhatsApp(mensaje);
+    
+    console.log(`Estadísticas enviadas - Telegram: ${telegramOk ? "✅" : "❌"} - WhatsApp: ${whatsappOk ? "✅" : "❌"}`);
+    
+    return { telegramOk, whatsappOk };
+    
+  } catch(e) {
+    console.log("Error en enviarEstadisticasVisuales: " + e.toString());
+    enviarTelegram("❌ Error al generar estadísticas: " + e.toString().substring(0, 200));
+    return false;
+  }
+}
+
+// --- FUNCIÓN CORREGIDA: GENERAR BARRA VISUAL ---
+function generarBarra(nombre, valor, total, emoji) {
+  if (total === 0) return `${emoji} ${nombre}: ░░░░░░░░░░░░░░░░░░░░░░░░░ 0 (0%)\n`;
+  const porcentaje = Math.round(valor / total * 100);
+  const barras = Math.floor(porcentaje / 4);
+  const barraVisual = "█".repeat(barras) + "░".repeat(25 - barras);
+  return `${emoji} ${nombre}: ${barraVisual} ${valor} (${porcentaje}%)\n`;
+}
+
+// --- FUNCIÓN CORREGIDA: CALCULAR TENDENCIA ---
+function calcularTendenciaCorregida(datos) {
+  const hoy = new Date();
+  const ultimos7Dias = [];
+  
+  for (let i = 6; i >= 0; i--) {
+    const fecha = new Date();
+    fecha.setDate(hoy.getDate() - i);
+    fecha.setHours(0, 0, 0, 0);
+    ultimos7Dias.push({
+      fecha: fecha,
+      count: 0,
+      nombre: formatDiaSemana(fecha)
+    });
+  }
+  
+  for (const fila of datos) {
+    const fechaValor = fila[1];
+    let fechaStr = "";
+    
+    if (typeof fechaValor === 'string') {
+      fechaStr = fechaValor;
+    } else if (fechaValor instanceof Date) {
+      fechaStr = Utilities.formatDate(fechaValor, "GMT-3", "dd/MM/yyyy HH:mm:ss");
+    }
+    
+    if (fechaStr) {
+      const partes = fechaStr.split(' ');
+      if (partes[0]) {
+        const fechaPartes = partes[0].split('/');
+        if (fechaPartes.length === 3) {
+          const dia = parseInt(fechaPartes[0]);
+          const mes = parseInt(fechaPartes[1]) - 1;
+          const anio = parseInt(fechaPartes[2]);
+          const fechaRegistro = new Date(anio, mes, dia);
+          fechaRegistro.setHours(0, 0, 0, 0);
+          
+          for (let i = 0; i < ultimos7Dias.length; i++) {
+            if (ultimos7Dias[i].fecha.getTime() === fechaRegistro.getTime()) {
+              ultimos7Dias[i].count++;
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  
+  let tendencia = "";
+  for (const dia of ultimos7Dias) {
+    const barra = "▬".repeat(Math.min(dia.count, 10));
+    tendencia += `${dia.nombre}: ${barra} ${dia.count}\n`;
+  }
+  
+  // Calcular variación
+  const ultimo = ultimos7Dias[6].count;
+  const anteultimo = ultimos7Dias[5].count;
+  let variacion = "";
+  if (ultimo > anteultimo) {
+    variacion = `📈 +${ultimo - anteultimo} vs día anterior`;
+  } else if (ultimo < anteultimo) {
+    variacion = `📉 ${ultimo - anteultimo} vs día anterior`;
+  } else {
+    variacion = `➡️ Sin cambios vs día anterior`;
+  }
+  tendencia += `\n*Tendencia:* ${variacion}`;
+  
+  return tendencia;
+}
+
+// --- FUNCIÓN CORREGIDA: ENVIAR RESUMEN DIARIO ---
+function enviarResumenDiario() {
+  console.log("📅 Generando resumen diario...");
+  
+  try {
+    const spreadsheet = SpreadsheetApp.openById(ID_SPREADSHEET);
+    const hoja = spreadsheet.getSheetByName(NOMBRE_HOJA_REGISTRO);
+    
+    if (!hoja || hoja.getLastRow() <= 1) {
+      const mensaje = "📅 *RESUMEN DIARIO*\n\nNo hay registros para el día de hoy.";
+      enviarTelegram(mensaje);
+      enviarWhatsApp(mensaje);
+      return;
+    }
+    
+    const hoy = new Date();
+    const fechaHoy = Utilities.formatDate(hoy, "GMT-3", "dd/MM/yyyy");
+    
+    const datos = hoja.getRange(2, 1, hoja.getLastRow() - 1, 10).getValues();
+    
+    let alertasHoy = 0;
+    let osintPrioridad = 0;
+    let osintGenerica = 0;
+    let directas = 0;
+    let localidadesHoy = {};
+    
+    for (const fila of datos) {
+      const fechaValor = fila[1];
+      let fechaStr = "";
+      
+      if (typeof fechaValor === 'string') {
+        fechaStr = fechaValor;
+      } else if (fechaValor instanceof Date) {
+        fechaStr = Utilities.formatDate(fechaValor, "GMT-3", "dd/MM/yyyy HH:mm:ss");
+      }
+      
+      if (fechaStr && fechaStr.startsWith(fechaHoy)) {
+        alertasHoy++;
+        
+        const tipo = fila[5] || "";
+        const localidades = fila[4] || "";
+        
+        if (tipo.includes("OSINT") && (tipo.includes("ZR") || tipo.includes("ALTA PRIORIDAD"))) {
+          osintPrioridad++;
+        } else if (tipo.includes("OSINT")) {
+          osintGenerica++;
+        } else if (tipo.includes("ALTA PRIORIDAD") || tipo.includes("DELEGACIÓN") || tipo.includes("DIRECCIÓN")) {
+          directas++;
+        }
+        
+        if (localidades && localidades !== "N/A" && localidades !== "Sin localidades prioritarias") {
+          const locs = localidades.split(", ");
+          for (const loc of locs) {
+            if (loc && loc !== "Todas (alerta directa)") {
+              localidadesHoy[loc] = (localidadesHoy[loc] || 0) + 1;
+            }
+          }
+        }
+      }
+    }
+    
+    let mensaje = "📅 *RESUMEN DIARIO DE ALERTAS*\n\n";
+    mensaje += `📆 Fecha: *${fechaHoy}*\n`;
+    mensaje += `━━━━━━━━━━━━━━━━━━━━━━\n`;
+    mensaje += `📬 Total alertas hoy: *${alertasHoy}*\n\n`;
+    
+    if (alertasHoy > 0) {
+      mensaje += `📋 *Desglose:*\n`;
+      mensaje += `🔴 ZR Prioridad OSINT: ${osintPrioridad}\n`;
+      mensaje += `🟡 OSINT Genérica: ${osintGenerica}\n`;
+      mensaje += `📂 Alertas Directas: ${directas}\n\n`;
+      
+      if (Object.keys(localidadesHoy).length > 0) {
+        mensaje += `📍 *Localidades detectadas:*\n`;
+        for (const [loc, cant] of Object.entries(localidadesHoy)) {
+          mensaje += `   • ${loc}: ${cant} alerta(s)\n`;
+        }
+      }
+    } else {
+      mensaje += `ℹ️ No se recibieron alertas en el día de hoy.\n`;
+    }
+    
+    enviarTelegram(mensaje);
+    enviarWhatsApp(mensaje);
+    
+    console.log(`Resumen diario enviado - Total alertas hoy: ${alertasHoy}`);
+    
+  } catch(e) {
+    console.log("Error en enviarResumenDiario: " + e.toString());
+  }
+}
+
+// --- FUNCIÓN CORREGIDA: ENVIAR RESUMEN SEMANAL ---
+function enviarResumenSemanal() {
+  console.log("📅 Generando resumen semanal...");
+  
+  try {
+    const spreadsheet = SpreadsheetApp.openById(ID_SPREADSHEET);
+    const hoja = spreadsheet.getSheetByName(NOMBRE_HOJA_REGISTRO);
+    
+    if (!hoja || hoja.getLastRow() <= 1) {
+      const mensaje = "📅 *RESUMEN SEMANAL*\n\nNo hay registros en la base de datos.";
+      enviarTelegram(mensaje);
+      return;
+    }
+    
+    const hoy = new Date();
+    const hace7Dias = new Date();
+    hace7Dias.setDate(hoy.getDate() - 7);
+    hace7Dias.setHours(0, 0, 0, 0);
+    
+    const datos = hoja.getRange(2, 1, hoja.getLastRow() - 1, 10).getValues();
+    
+    let totalSemana = 0;
+    let osintPrioridad = 0;
+    let osintGenerica = 0;
+    let directas = 0;
+    
+    for (const fila of datos) {
+      const fechaValor = fila[1];
+      let fechaRegistro = null;
+      
+      if (typeof fechaValor === 'string') {
+        const partes = fechaValor.split(' ');
+        if (partes[0]) {
+          const fechaPartes = partes[0].split('/');
+          if (fechaPartes.length === 3) {
+            const dia = parseInt(fechaPartes[0]);
+            const mes = parseInt(fechaPartes[1]) - 1;
+            const anio = parseInt(fechaPartes[2]);
+            fechaRegistro = new Date(anio, mes, dia);
+          }
+        }
+      } else if (fechaValor instanceof Date) {
+        fechaRegistro = new Date(fechaValor);
+        fechaRegistro.setHours(0, 0, 0, 0);
+      }
+      
+      if (fechaRegistro && fechaRegistro >= hace7Dias) {
+        totalSemana++;
+        const tipo = fila[5] || "";
+        
+        if (tipo.includes("OSINT") && (tipo.includes("ZR") || tipo.includes("ALTA PRIORIDAD"))) {
+          osintPrioridad++;
+        } else if (tipo.includes("OSINT")) {
+          osintGenerica++;
+        } else if (tipo.includes("ALTA PRIORIDAD") || tipo.includes("DELEGACIÓN") || tipo.includes("DIRECCIÓN")) {
+          directas++;
+        }
+      }
+    }
+    
+    let mensaje = "📅 *RESUMEN SEMANAL DE ALERTAS*\n\n";
+    mensaje += `📆 Semana del ${Utilities.formatDate(hace7Dias, "GMT-3", "dd/MM")} al ${Utilities.formatDate(hoy, "GMT-3", "dd/MM/yyyy")}\n`;
+    mensaje += `━━━━━━━━━━━━━━━━━━━━━━\n`;
+    mensaje += `📬 Total alertas: *${totalSemana}*\n\n`;
+    mensaje += `📋 *Desglose:*\n`;
+    mensaje += `🔴 ZR Prioridad OSINT: ${osintPrioridad}\n`;
+    mensaje += `🟡 OSINT Genérica: ${osintGenerica}\n`;
+    mensaje += `📂 Alertas Directas: ${directas}\n`;
+    
+    if (totalSemana > 0) {
+      const porcentajePrioridad = Math.round(osintPrioridad / totalSemana * 100);
+      mensaje += `\n📊 *Alerta Prioridad ZR:* ${porcentajePrioridad}% del total semanal`;
+    }
+    
+    enviarTelegram(mensaje);
+    enviarWhatsApp(mensaje);
+    
+    console.log(`Resumen semanal enviado - Total alertas: ${totalSemana}`);
+    
+  } catch(e) {
+    console.log("Error en enviarResumenSemanal: " + e.toString());
+  }
+}
+
+// --- FUNCIÓN: CONFIGURAR TRIGGERS AUTOMÁTICOS PARA ESTADÍSTICAS ---
+function configurarTriggersEstadisticas() {
+  // Eliminar triggers existentes de estadísticas
+  const triggers = ScriptApp.getProjectTriggers();
+  triggers.forEach(trigger => {
+    if (trigger.getHandlerFunction() === "enviarResumenDiario" || 
+        trigger.getHandlerFunction() === "enviarResumenSemanal") {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  });
+  
+  // Crear trigger para resumen diario a las 20:00 hs
+  ScriptApp.newTrigger("enviarResumenDiario")
+    .timeBased()
+    .atHour(20)
+    .nearMinute(0)
+    .everyDays(1)
+    .create();
+  
+  // Crear trigger para resumen semanal los lunes a las 09:00 hs
+  ScriptApp.newTrigger("enviarResumenSemanal")
+    .timeBased()
+    .onWeekDay(ScriptApp.WeekDay.MONDAY)
+    .atHour(9)
+    .nearMinute(0)
+    .create();
+  
+  console.log("✅ Triggers de estadísticas configurados:");
+  console.log("   - Resumen diario: todos los días a las 20:00");
+  console.log("   - Resumen semanal: todos los lunes a las 09:00");
+}
+
+// --- FUNCIÓN AUXILIAR: FORMATEAR DÍA DE SEMANA ---
+function formatDiaSemana(fecha) {
+  const dias = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+  return dias[fecha.getDay()];
+}
+
+// --- FUNCIÓN DE PRUEBA RÁPIDA PARA ESTADÍSTICAS ---
+function probarEstadisticas() {
+  console.log("🧪 Probando funciones de estadísticas...");
+  enviarEstadisticasVisuales();
+}
+
+// --- FUNCIÓN PARA VER ESTADÍSTICAS EN CONSOLA ---
+function verEstadisticasConsola() {
+  console.log("📊 ESTADÍSTICAS EN CONSOLA");
+  
+  const spreadsheet = SpreadsheetApp.openById(ID_SPREADSHEET);
+  const hoja = spreadsheet.getSheetByName(NOMBRE_HOJA_REGISTRO);
+  
+  if (!hoja || hoja.getLastRow() <= 1) {
+    console.log("No hay registros en la hoja");
+    return;
+  }
+  
+  const datos = hoja.getRange(2, 1, hoja.getLastRow() - 1, 10).getValues();
+  console.log(`Total de registros: ${datos.length}`);
+  
+  // Mostrar primeros 5 registros para depuración
+  console.log("\n📋 Primeros 5 registros (para depuración):");
+  for (let i = 0; i < Math.min(5, datos.length); i++) {
+    console.log(`Registro ${i+1}:`);
+    console.log(`  - Fecha: ${datos[i][1]} (tipo: ${typeof datos[i][1]})`);
+    console.log(`  - Tipo: ${datos[i][5]}`);
+    console.log(`  - Localidades: ${datos[i][4]}`);
+  }
+}
+
+// --- FUNCIONES DE SOPORTE ORIGINALES (Mantener igual) ---
+function inicializarHojaRegistro() {
+  try {
+    let spreadsheet;
+    if (ID_SPREADSHEET && ID_SPREADSHEET !== "") {
+      spreadsheet = SpreadsheetApp.openById(ID_SPREADSHEET);
+    } else {
+      spreadsheet = SpreadsheetApp.create(NOMBRE_HOJA_REGISTRO);
+    }
+    
+    let hoja = spreadsheet.getSheetByName(NOMBRE_HOJA_REGISTRO);
+    
+    if (!hoja) {
+      hoja = spreadsheet.insertSheet(NOMBRE_HOJA_REGISTRO);
+      const encabezados = [
+        "ID", "Fecha/Hora", "Remitente", "Asunto/Archivo", 
+        "Localidades Detectadas", "Tipo Alerta", "Telegram Enviado", 
+        "WhatsApp Enviado", "Contenido Extraído (Preview)", "Fecha Registro"
+      ];
+      hoja.getRange(1, 1, 1, encabezados.length).setValues([encabezados]);
+      hoja.getRange(1, 1, 1, encabezados.length).setFontWeight("bold").setBackground("#4a86e8").setFontColor("#ffffff");
+      hoja.autoResizeColumns(1, encabezados.length);
+      hoja.setFrozenRows(1);
+    }
+    return spreadsheet;
+  } catch (e) {
+    console.log("Error al inicializar hoja: " + e.toString());
+    throw e;
+  }
+}
+
+function registrarComunicacion(hoja, remitente, asunto, archivos, fecha, localidades, tipoAlerta, telegramOk, whatsappOk, contenidoPreview) {
+  try {
+    const id = Utilities.getUuid();
+    const fechaRegistro = Utilities.formatDate(new Date(), "GMT-3", "dd/MM/yyyy HH:mm:ss");
+    const fechaComunicacion = Utilities.formatDate(fecha, "GMT-3", "dd/MM/yyyy HH:mm:ss");
+    
+    const fila = [
+      id, fechaComunicacion, remitente, asunto, localidades, tipoAlerta,
+      telegramOk ? "✓ Enviado" : "✗ Fallido",
+      whatsappOk ? "✓ Enviado" : "✗ Fallido",
+      contenidoPreview || "No se pudo extraer contenido",
+      fechaRegistro
+    ];
+    
+    hoja.appendRow(fila);
+    console.log(`Registro guardado - ID: ${id}`);
+  } catch (e) {
+    console.log("Error al registrar: " + e.toString());
+  }
+}
+
+function extraerTextoDeAdjunto(blob) {
+  try {
+    const mimeType = blob.getContentType();
+    if (mimeType === 'text/plain') return blob.getDataAsString();
+    const recurso = { title: "TEMP_INTEL", mimeType: mimeType };
+    const archivo = Drive.Files.insert(recurso, blob, { ocr: true });
+    const texto = DocumentApp.openById(archivo.id).getBody().getText();
+    Drive.Files.remove(archivo.id);
+    return texto;
+  } catch (e) { return ""; }
+}
+
+function generarResumen(texto, maxLength = 500) {
+  if (!texto || texto.length === 0) return "No se pudo extraer contenido para resumen";
+  
+  let textoLimpio = texto.replace(/\s+/g, ' ').trim();
+  
+  if (textoLimpio.length <= maxLength) {
+    return textoLimpio;
+  }
+  
+  const oraciones = textoLimpio.match(/[^.!?]+[.!?]+/g);
+  if (oraciones) {
+    let resumen = "";
+    for (const oracion of oraciones) {
+      if ((resumen + oracion).length <= maxLength) {
+        resumen += oracion;
+      } else {
+        break;
+      }
+    }
+    if (resumen.length > 0) {
+      return resumen.trim() + "...";
+    }
+  }
+  
+  const palabras = textoLimpio.split(' ');
+  let resumen = "";
+  for (const palabra of palabras) {
+    if ((resumen + " " + palabra).length <= maxLength) {
+      resumen += (resumen ? " " : "") + palabra;
+    } else {
+      break;
+    }
+  }
+  return resumen + "...";
+}
+
+function extraerYResumirAdjuntos(adjuntos) {
+  if (!adjuntos || adjuntos.length === 0) {
+    return { textoCompleto: "", resumen: "Sin adjuntos" };
+  }
+  
+  let textoCompleto = "";
+  let resumenes = [];
+  
+  for (let i = 0; i < adjuntos.length; i++) {
+    const adjunto = adjuntos[i];
+    const nombreArchivo = adjunto.getName();
+    const contenido = extraerTextoDeAdjunto(adjunto);
+    
+    if (contenido && contenido.length > 0) {
+      textoCompleto += contenido + "\n\n";
+      const resumenArchivo = generarResumen(contenido, 300);
+      resumenes.push(`📎 ${nombreArchivo}: ${resumenArchivo}`);
+    } else {
+      resumenes.push(`📎 ${nombreArchivo}: [No se pudo extraer texto]`);
+    }
+  }
+  
+  const resumenGeneral = resumenes.join("\n");
+  
+  return {
+    textoCompleto: textoCompleto,
+    resumen: resumenGeneral
+  };
+}
+
+function ejecutarProtocoloInteligencia() {
+  console.log("🔍 INICIANDO PROTOCOLO DE INTELIGENCIA");
+  
+  const spreadsheet = inicializarHojaRegistro();
+  const hoja = spreadsheet.getSheetByName(NOMBRE_HOJA_REGISTRO);
+  
+  const remitentes = [EMISOR_OSINT, ...EMISORES_DIRECTOS].join(" OR from:");
+  
+  let query = `is:unread (from:${remitentes})`;
+  
+  if (!PROCESAR_CORREOS_SIN_ADJUNTO) {
+    query = `is:unread (from:${remitentes}) has:attachment`;
+  } else {
+    console.log("⚠️ Modo: Procesando correos CON y SIN adjunto de fuentes directas");
+  }
+  
+  console.log(`📧 Consulta Gmail: ${query}`);
+  
+  const hilos = GmailApp.search(query);
+  console.log(`📬 Encontrados ${hilos.length} hilos no leídos`);
+  
+  let contadorProcesados = 0;
+  let contadorSinAdjunto = 0;
+  let contadorOSINTPrioritario = 0;
+  let contadorOSINTGenerico = 0;
+  let contadorDirectos = 0;
+
+  for (const hilo of hilos) {
+    const mensajes = hilo.getMessages();
+    const ultimo = mensajes[mensajes.length - 1];
+    const remitenteReal = ultimo.getFrom().toLowerCase();
+    const asunto = ultimo.getSubject();
+    const cuerpo = ultimo.getPlainBody();
+    const adjuntos = ultimo.getAttachments();
+    
+    console.log(`\n📨 Procesando correo de: ${remitenteReal}`);
+    console.log(`   Asunto: ${asunto}`);
+    console.log(`   Adjuntos: ${adjuntos.length}`);
+    
+    const esOSINT = remitenteReal.includes(EMISOR_OSINT);
+    const esDirecto = EMISORES_DIRECTOS.some(emisor => remitenteReal.includes(emisor));
+    
+    let enviarAlerta = false;
+    let etiqueta = "";
+    let detalleLocalidad = "";
+    let localidadesEncontradas = [];
+    let contenidoExtraido = "";
+    let resumenAdjuntos = "";
+    
+    if (esOSINT) {
+      console.log("   📡 Procesando correo OSINT...");
+      
+      const resultadoAdjuntos = extraerYResumirAdjuntos(adjuntos);
+      contenidoExtraido = resultadoAdjuntos.textoCompleto;
+      resumenAdjuntos = resultadoAdjuntos.resumen;
+      
+      LOCALIDADES.forEach(ciudad => {
+        if (new RegExp(ciudad, "gi").test(contenidoExtraido)) {
+          localidadesEncontradas.push(ciudad);
+        }
+      });
+      
+      LOCALIDADES.forEach(ciudad => {
+        if (!localidadesEncontradas.includes(ciudad) && new RegExp(ciudad, "gi").test(cuerpo)) {
+          localidadesEncontradas.push(ciudad);
+        }
+      });
+      
+      if (localidadesEncontradas.length > 0) {
+        enviarAlerta = true;
+        contadorOSINTPrioritario++;
+        etiqueta = "🔴 ZR - ALTA PRIORIDAD OSINT";
+        detalleLocalidad = `📍 *LOCALIDADES DETECTADAS:* ${localidadesEncontradas.join(", ")}\n\n`;
+        console.log(`   ✅ ALTA PRIORIDAD - Localidades encontradas: ${localidadesEncontradas.join(", ")}`);
+      } else {
+        enviarAlerta = true;
+        contadorOSINTGenerico++;
+        etiqueta = "🟡 Alerta Genérica OSINT";
+        detalleLocalidad = `ℹ️ *Información general - No contiene localidades prioritarias*\n\n`;
+        console.log(`   🟡 Alerta Genérica - Sin localidades prioritarias`);
+      }
+    } 
+    else if (esDirecto) {
+      enviarAlerta = true;
+      contadorDirectos++;
+      
+      if (remitenteReal.includes("segdelint")) {
+        etiqueta = "⚠️ ALTA PRIORIDAD - SEG";
+      } else if (remitenteReal.includes("delegacion") || remitenteReal.includes("moron")) {
+        etiqueta = "🏛️ REPORTE DELEGACIÓN MORÓN";
+      } else {
+        etiqueta = "📂 REPORTE DIRECCIÓN";
+      }
+      
+      if (adjuntos.length === 0) {
+        contadorSinAdjunto++;
+        console.log("   📝 Correo SIN adjunto - se enviará alerta con contenido del cuerpo");
+        
+        LOCALIDADES.forEach(ciudad => {
+          if (new RegExp(ciudad, "gi").test(cuerpo)) {
+            localidadesEncontradas.push(ciudad);
+          }
+        });
+        
+        if (localidadesEncontradas.length > 0) {
+          detalleLocalidad = `📍 Localidades mencionadas: ${localidadesEncontradas.join(", ")}\n`;
+        }
+      } else {
+        console.log(`   📎 Correo CON ${adjuntos.length} adjunto(s)`);
+        const resultadoAdjuntos = extraerYResumirAdjuntos(adjuntos);
+        resumenAdjuntos = resultadoAdjuntos.resumen;
+        contenidoExtraido = resultadoAdjuntos.textoCompleto;
+      }
+    }
+    
+    if (enviarAlerta) {
+      contadorProcesados++;
+      
+      let mensajeBase = "";
+      
+      if (esOSINT) {
+        mensajeBase = `${etiqueta}\n\n` +
+                      `${detalleLocalidad}` +
+                      `📄 *Asunto:* ${asunto}\n` +
+                      `📧 *Origen:* ${remitenteReal}\n` +
+                      `📅 *Fecha:* ${Utilities.formatDate(ultimo.getDate(), "GMT-3", "dd/MM/yyyy HH:mm")}\n\n` +
+                      `📑 *RESUMEN DEL CONTENIDO:*\n${resumenAdjuntos || "No se pudo generar resumen"}\n\n` +
+                      `📝 *Cuerpo del correo:*\n${cuerpo.substring(0, 300)}${cuerpo.length > 300 ? "..." : ""}`;
+      } else {
+        mensajeBase = `${etiqueta}\n\n${detalleLocalidad}📄 Asunto: ${asunto}\n📧 Origen: ${remitenteReal}\n📅 Fecha: ${Utilities.formatDate(ultimo.getDate(), "GMT-3", "dd/MM/yyyy HH:mm")}`;
+        
+        if (adjuntos.length > 0) {
+          mensajeBase += `\n📎 Adjuntos: ${adjuntos.map(a => a.getName()).join(", ")}`;
+          if (resumenAdjuntos && resumenAdjuntos !== "Sin adjuntos") {
+            mensajeBase += `\n\n📑 Resumen de adjuntos:\n${resumenAdjuntos.substring(0, 400)}`;
+          }
+        } else {
+          const cuerpoPreview = cuerpo.length > 300 ? cuerpo.substring(0, 300) + "..." : cuerpo;
+          mensajeBase += `\n📝 Contenido:\n${cuerpoPreview}`;
+        }
+      }
+      
+      const telegramExitoso = enviarTelegram(mensajeBase);
+      const whatsappExitoso = enviarWhatsApp(mensajeBase);
+      
+      registrarComunicacion(
+        hoja,
+        remitenteReal,
+        asunto,
+        adjuntos.map(a => a.getName()).join(", ") || "Sin adjunto",
+        ultimo.getDate(),
+        localidadesEncontradas.join(", ") || (esOSINT ? "Sin localidades prioritarias" : (esDirecto ? "Todas (alerta directa)" : "N/A")),
+        etiqueta,
+        telegramExitoso,
+        whatsappExitoso,
+        contenidoExtraido.substring(0, 500) || cuerpo.substring(0, 500)
+      );
+      
+      console.log(`   ✅ Alerta enviada - ${etiqueta}`);
+    } else {
+      console.log(`   ⏭️ No se envió alerta para este correo`);
+    }
+    
+    if (MARCAR_COMO_LEIDO) {
+      hilo.markRead();
+      console.log(`   📖 Marcado como leído`);
+    }
+  }
+  
+  console.log(`\n📊 RESUMEN:`);
+  console.log(`   Total alertas enviadas: ${contadorProcesados}`);
+  console.log(`   OSINT Alta Prioridad (ZR): ${contadorOSINTPrioritario}`);
+  console.log(`   OSINT Alerta Genérica: ${contadorOSINTGenerico}`);
+  console.log(`   Alertas directas: ${contadorDirectos}`);
+  console.log(`   Alertas sin adjunto: ${contadorSinAdjunto}`);
+}
+
+function enviarTelegram(texto) {
+  try {
+    const textoSinMarkdown = texto.replace(/\*/g, '').replace(/_/g, '').replace(/`/g, '');
+    const textoLimitado = textoSinMarkdown.length > 4000 ? textoSinMarkdown.substring(0, 3997) + "..." : textoSinMarkdown;
+    const url = `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`;
+    const response = UrlFetchApp.fetch(url, {
+      method: "post",
+      payload: { chat_id: CHAT_ID, text: textoLimitado, parse_mode: "" },
+      muteHttpExceptions: true
+    });
+    return response.getResponseCode() === 200;
+  } catch(e) { 
+    console.log("Error Telegram: " + e.toString());
+    return false;
+  }
+}
+
+function enviarWhatsApp(texto) {
+  try {
+    const textoLimpio = texto.replace(/\*/g, '').replace(/_/g, '').replace(/\n/g, ' ').substring(0, 1500);
+    const url = `https://api.callmebot.com/whatsapp.php?phone=${NUMERO_WA}&text=${encodeURIComponent(textoLimpio)}&apikey=${APIKEY_WA}`;
+    const response = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    return response.getResponseCode() === 200 && !response.getContentText().toLowerCase().includes("paused");
+  } catch(e) { 
+    console.log("Error WhatsApp: " + e.toString());
+    return false;
+  }
+}
+
+function verificarConexionHoja() {
+  try {
+    SpreadsheetApp.openById(ID_SPREADSHEET);
+    console.log("✅ Conexión exitosa con la hoja");
+    return true;
+  } catch(e) {
+    console.log("❌ Error: " + e.toString());
+    return false;
+  }
+}
+
+function pruebaSistema() {
+  console.log("🚀 PRUEBA DEL SISTEMA");
+  const telegramOk = enviarTelegram("PRUEBA SISTEMA - Si recibes esto, Telegram funciona");
+  const whatsappOk = enviarWhatsApp("PRUEBA SISTEMA - Si recibes esto, WhatsApp funciona");
+  console.log(`Telegram: ${telegramOk ? "✅" : "❌"}`);
+  console.log(`WhatsApp: ${whatsappOk ? "✅" : "❌"}`);
+  console.log(`Hoja: ${verificarConexionHoja() ? "✅" : "❌"}`);
+}
+
+function probarResumenOSINT() {
+  console.log("🧪 PROBANDO FUNCIÓN DE RESUMEN OSINT");
+  
+  const textoPrueba = `Informe de inteligencia sobre actividades en la zona.
+  
+  Se han reportado movimientos sospechosos en Morón durante la noche del viernes.
+  También se observaron vehículos patrullando la zona de Merlo.
+  El informe completo contiene detalles adicionales sobre las operaciones.`;
+  
+  const resumen = generarResumen(textoPrueba, 200);
+  console.log("Resumen generado:", resumen);
+  
+  const localidadesEncontradas = [];
+  LOCALIDADES.forEach(ciudad => {
+    if (new RegExp(ciudad, "gi").test(textoPrueba)) {
+      localidadesEncontradas.push(ciudad);
+    }
+  });
+  
+  console.log("Localidades detectadas:", localidadesEncontradas);
+  console.log(localidadesEncontradas.length > 0 ? "✅ ALTA PRIORIDAD - Se enviaría alerta ZR" : "🟡 Alerta Genérica");
+}
+
+function verEstadisticasOSINT() {
+  console.log("📊 ESTADÍSTICAS DE CORREOS OSINT");
+  
+  const spreadsheet = SpreadsheetApp.openById(ID_SPREADSHEET);
+  const hoja = spreadsheet.getSheetByName(NOMBRE_HOJA_REGISTRO);
+  
+  if (!hoja || hoja.getLastRow() <= 1) {
+    console.log("No hay registros en la hoja");
+    return;
+  }
+  
+  const datos = hoja.getRange(2, 1, hoja.getLastRow() - 1, 10).getValues();
+  
+  let totalOSINT = 0;
+  let altaPrioridad = 0;
+  let alertaGenerica = 0;
+  
+  datos.forEach(fila => {
+    const tipo = fila[5];
+    if (tipo && tipo.includes("OSINT")) {
+      totalOSINT++;
+      if (tipo.includes("ZR") || tipo.includes("ALTA PRIORIDAD")) {
+        altaPrioridad++;
+      } else if (tipo.includes("Genérica")) {
+        alertaGenerica++;
+      }
+    }
+  });
+  
+  console.log(`\n📈 RESULTADOS:`);
+  console.log(`   Total correos OSINT procesados: ${totalOSINT}`);
+  console.log(`   🔴 Alta Prioridad (ZR): ${altaPrioridad}`);
+  console.log(`   🟡 Alerta Genérica: ${alertaGenerica}`);
+  
+  if (totalOSINT > 0) {
+    console.log(`   Porcentaje de prioridad: ${Math.round(altaPrioridad/totalOSINT*100)}%`);
+  }
+  
+  return { totalOSINT, altaPrioridad, alertaGenerica };
+}
+
+function buscarCorreosDeRemitente(remitente, diasAtras = 1) {
+  const fechaLimite = new Date();
+  fechaLimite.setDate(fechaLimite.getDate() - diasAtras);
+  const fechaFormateada = Utilities.formatDate(fechaLimite, "GMT-3", "yyyy/MM/dd");
+  
+  const query = `from:${remitente} after:${fechaFormateada}`;
+  const hilos = GmailApp.search(query);
+  
+  console.log(`📬 Buscando correos de ${remitente} en los últimos ${diasAtras} días:`);
+  console.log(`   Query: ${query}`);
+  console.log(`   Resultados: ${hilos.length} hilos\n`);
+  
+  for (const hilo of hilos) {
+    const mensajes = hilo.getMessages();
+    for (const mensaje of mensajes) {
+      console.log(`📧 Asunto: ${mensaje.getSubject()}`);
+      console.log(`   De: ${mensaje.getFrom()}`);
+      console.log(`   Fecha: ${mensaje.getDate()}`);
+      console.log(`   Adjuntos: ${mensaje.getAttachments().length}`);
+      console.log(`   Leído: ${mensaje.isUnread() ? "NO" : "SÍ"}`);
+      console.log(`   ---`);
+    }
+  }
+  
+  return hilos.length;
+}
+
+function probarNuevoRemitente() {
+  console.log("🔍 Buscando correos del nuevo remitente...");
+  const encontrados = buscarCorreosDeRemitente("delegacion.moron.icia.criminal@gmail.com", 3);
+  
+  if (encontrados === 0) {
+    console.log("⚠️ No se encontraron correos de este remitente en los últimos 3 días.");
+  } else {
+    console.log(`✅ Se encontraron ${encontrados} correos.`);
+  }
+}
+
+function procesarCorreosDeRemitenteEspecifico(remitenteBuscado) {
+  console.log(`🎯 Procesando específicamente correos de: ${remitenteBuscado}`);
+  
+  const spreadsheet = inicializarHojaRegistro();
+  const hoja = spreadsheet.getSheetByName(NOMBRE_HOJA_REGISTRO);
+  
+  const query = `is:unread from:${remitenteBuscado}`;
+  const hilos = GmailApp.search(query);
+  
+  console.log(`📬 Encontrados ${hilos.length} hilos no leídos de ${remitenteBuscado}`);
+  
+  let contador = 0;
+  
+  for (const hilo of hilos) {
+    const mensajes = hilo.getMessages();
+    const ultimo = mensajes[mensajes.length - 1];
+    const remitenteReal = ultimo.getFrom().toLowerCase();
+    const asunto = ultimo.getSubject();
+    const cuerpo = ultimo.getPlainBody();
+    const adjuntos = ultimo.getAttachments();
+    
+    console.log(`\n📨 Procesando: ${asunto}`);
+    
+    const mensajeAlerta = `📨 CORREO DETECTADO (PROCESAMIENTO MANUAL)\n\n📄 Asunto: ${asunto}\n📧 Origen: ${remitenteReal}\n📅 Fecha: ${Utilities.formatDate(ultimo.getDate(), "GMT-3", "dd/MM/yyyy HH:mm")}\n📎 Adjuntos: ${adjuntos.length}\n\n📝 Contenido:\n${cuerpo.substring(0, 500)}`;
+    
+    const telegramOk = enviarTelegram(mensajeAlerta);
+    const whatsappOk = enviarWhatsApp(mensajeAlerta);
+    
+    registrarComunicacion(
+      hoja,
+      remitenteReal,
+      asunto,
+      adjuntos.map(a => a.getName()).join(", ") || "Sin adjunto",
+      ultimo.getDate(),
+      "Procesamiento manual",
+      "⚠️ ALERTA MANUAL",
+      telegramOk,
+      whatsappOk,
+      cuerpo.substring(0, 500)
+    );
+    
+    hilo.markRead();
+    contador++;
+  }
+  
+  console.log(`\n✅ Procesados ${contador} correos de ${remitenteBuscado}`);
+  return contador;
+}
